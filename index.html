@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Neon Button</title>
+    <style>
+      body {
+        background: #111;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        height: 100vh;
+      }
+      button {
+        background: none;
+        border: 2px solid #0ff;
+        color: #0ff;
+        padding: 15px 40px;
+        font-size: 20px;
+        cursor: pointer;
+        border-radius: 8px;
+        transition: 0.3s;
+        text-transform: uppercase;
+      }
+      button:hover {
+        background: #0ff;
+        color: #111;
+        box-shadow:
+          0 0 20px #0ff,
+          0 0 40px #0ff;
+      }
+    </style>
+  </head>
+  <body>
+    <button>Click Me</button>
+  </body>
+</html>
