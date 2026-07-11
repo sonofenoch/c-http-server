@@ -9,25 +9,26 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#define MAX_HEADER_SIZE                                                        \
-  8192 // Set by standard. There can be any number of headers, but each header
-       // cannot be greater than 8kb
+// Set by standard. There can be any number of headers, but each header cannot
+// be greater than 8kb
+#define MAX_HEADER_SIZE 8192
+
 #define ARRAY_SIZE(arr) (sizeof(arr) / sizeof((arr)[0]))
 
 #define handle_error(msg)                                                      \
   do {                                                                         \
     perror(msg);                                                               \
-    exit(EXIT_FAILURE);                                                        \
   } while (0)
 
 #define BACKLOG 3
 
 char *read_html(FILE *packet, int content_length) {
   char *body = NULL;
-  body = (char *)malloc(content_length);
+  body = (char *)malloc(content_length + 1);
   if (fread(body, 1, content_length, packet) == 0) {
     free(body);
     handle_error("could not read html...");
+    return "";
   }
 
   body[content_length] = '\0';
@@ -65,17 +66,19 @@ void read_headers(FILE *packet, GHashTable *headers) {
   return;
 }
 
-void serveHtml(int *client_fd, const char *filename) {
+void serveHtml(int client_fd, const char *filename) {
   FILE *webpage = fopen(filename, "r");
   if (fseek(webpage, 0L, SEEK_END) != 0) {
-    handle_error("could not seek to the end of the file");
     fclose(webpage);
+    handle_error("could not seek to the end of the file");
+    return;
   }
 
   long size = ftell(webpage);
   if (size == -1L) {
     fclose(webpage);
     handle_error("could not get size of file");
+    return;
   }
 
   fseek(webpage, 0L, SEEK_SET);
@@ -83,21 +86,29 @@ void serveHtml(int *client_fd, const char *filename) {
   if (fread(html, 1, size, webpage) != size) {
     free(html);
     handle_error("error reading html file");
+    return;
   }
 
   html[size] = '\0'; // ensure this is a valid c string
-  char *t = NULL;
-  t = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n";
-  send(*client_fd, t, strlen(t), 0);
-  send(*client_fd, html, size + 1, 0);
+  const char *preamble = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n";
+  send(client_fd, preamble, strlen(preamble), 0);
+  send(client_fd, html, size + 1, 0);
   fclose(webpage);
   free(html);
 }
 
 void *thread_func(void *client_sock) {
-  int *client_fd = (int *)client_sock;
+  int client_fd = *(int *)client_sock;
+
   FILE *packet =
-      fdopen(*client_fd, "r"); // Using *FILE so we can read whole lines easier
+      fdopen(client_fd, "r+"); // Using *FILE so we can read whole lines easier
+                               //
+  if (packet == NULL) {
+    free(client_sock);
+    handle_error("could not open client socket for reading\n");
+    return NULL;
+  }
+
   char *request_type = NULL;
   char *path = NULL;
   char *version = NULL;
@@ -107,10 +118,6 @@ void *thread_func(void *client_sock) {
   GHashTable *headers;
   headers = g_hash_table_new_full(g_str_hash, g_str_equal, key_destroy,
                                   value_destroy);
-
-  if (packet == NULL) {
-    handle_error("could not open client socket for reading\n");
-  }
 
   char requestLine[MAX_HEADER_SIZE];
   fgets(requestLine, sizeof(requestLine),
@@ -123,13 +130,11 @@ void *thread_func(void *client_sock) {
 
   read_headers(packet, headers);
 
-  char *t = NULL;
   if (strcmp(request_type, "GET") == 0) {
     serveHtml(client_fd, "index.html");
   } else if (strcmp(request_type, "POST") == 0) {
-    char *t = NULL;
-    t = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n";
-    send(*client_fd, t, strlen(t), 0);
+    const char *preamble = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n";
+    send(client_fd, preamble, strlen(preamble), 0);
 
     char message[256] = {0};
     char *hash_lookup = g_hash_table_lookup(headers, "Content-Type");
@@ -140,23 +145,23 @@ void *thread_func(void *client_sock) {
 
     sprintf(message, "Welcome to enoch's C socket http server!\nYou just made "
                      "a POST requst, here are the stats:\n");
-    send(*client_fd, message, strlen(message), 0);
+    send(client_fd, message, strlen(message), 0);
 
-    sprintf(message, "\nHeaders:\n\n");
-    send(*client_fd, message, strlen(message), 0);
+    sprintf(message, "\nHeaders:\n");
+    send(client_fd, message, strlen(message), 0);
     GHashTableIter iter;
     g_hash_table_iter_init(&iter, headers);
 
     gpointer header_key, header_val;
     while (g_hash_table_iter_next(&iter, &header_key, &header_val)) {
-      sprintf(message, "%s: %s\n", (const char *)header_key,
+      sprintf(message, "\t%s: %s\n", (const char *)header_key,
               (const char *)header_val);
-      send(*client_fd, message, strlen(message), 0);
+      send(client_fd, message, strlen(message), 0);
     }
 
     if (strcmp(content_type, "") != 0) {
       sprintf(message, "\nReceived content type %s\n", content_type);
-      send(*client_fd, message, strlen(message), 0);
+      send(client_fd, message, strlen(message), 0);
       free(content_type);
     }
 
@@ -168,15 +173,17 @@ void *thread_func(void *client_sock) {
 
     if (content_length) {
       sprintf(message, "Received %d bytes of content\n", content_length);
-      send(*client_fd, message, strlen(message), 0);
+      send(client_fd, message, strlen(message), 0);
     }
 
   } else {
-    t = "HTTP/1.1 504 BAD REQUEST\r\n\r\nmethod not supported...\r\n";
-    send(*client_fd, t, strlen(t), 0);
+    const char *preamble = "HTTP/1.1 501 NOT IMPLIMENTED\r\n\r\nThis server "
+                           "currently only impliments (GET|POST)\r\n";
+    send(client_fd, preamble, strlen(preamble), 0);
   }
 
   fclose(packet);
+  free(client_sock);
   g_hash_table_destroy(headers);
 
   free(request_type);
@@ -187,7 +194,7 @@ void *thread_func(void *client_sock) {
 }
 
 void start_server() {
-  int server_fd, new_socket = 0;
+  int server_fd = 0;
   uint32_t ip = htonl(INADDR_LOOPBACK);
   uint16_t port = 8080;
 
@@ -208,29 +215,36 @@ void start_server() {
       printf("server successfully started :)\n");
     } else {
       handle_error("an error occured when trying to bind the address");
+      return;
     }
     if (listen(server_fd, BACKLOG) == -1) {
       handle_error("an error occured when trying to listen");
+      return;
     }
 
-    while ((new_socket = accept(server_fd, (struct sockaddr *)&sockaddr,
-                                &sock_size)) != 0) {
-      if (new_socket < 0) {
+    int *new_socket;
+    while (true) {
+      new_socket = malloc(sizeof(int));
+      if (!new_socket) {
+        handle_error("could not allocate memory for new fd");
+        continue;
+      }
+      *new_socket = accept(server_fd, (struct sockaddr *)&sockaddr, &sock_size);
+
+      if (*new_socket < 0) {
+        free(new_socket);
         handle_error("couldn't accept new connections\n");
+        continue;
       }
 
       pthread_t sniffer;
-      pthread_attr_t sniffer_attr;
-      if (pthread_attr_init(&sniffer_attr)) {
-        handle_error("an error occurred when calling pthread_attr_init");
-      }
 
-      if (pthread_create(&sniffer, &sniffer_attr, thread_func, &new_socket)) {
+      if (pthread_create(&sniffer, NULL, thread_func, new_socket)) {
         handle_error("an error occurred when clling pthread_create");
+        continue;
       }
 
-      pthread_join(sniffer, NULL);
-      close(new_socket);
+      pthread_detach(sniffer);
     }
   }
 
